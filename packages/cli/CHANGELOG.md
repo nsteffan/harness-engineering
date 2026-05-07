@@ -1,5 +1,98 @@
 # @harness-engineering/cli
 
+## 2.2.0
+
+### Minor Changes
+
+- d77d0f4: feat: distribute harness as the `harness-claude` Claude Code marketplace plugin
+
+  Replaces #267, which shipped a Claude-only marketplace plugin under the name `harness` with a partial component surface (skills + MCP only). This change:
+  1. **Renames** the plugin to `harness-claude` and reframes the marketplace listing so the name no longer implies tool-agnostic coverage. Sibling plugins for Cursor, Gemini CLI, and Codex are planned as follow-up PRs (`harness-cursor`, `harness-gemini`, `harness-codex`); OpenCode is covered by extending `harness setup`.
+  2. **Adds persona subagents.** New `scripts/generate-plugin-agents.mjs` runs `harness generate-agent-definitions --platforms claude-code` and writes 12 rendered subagent files (`harness-architecture-enforcer.md`, `harness-code-reviewer.md`, …) to `.claude-plugin/agents/`. The plugin manifest references this directory via the `agents` field.
+  3. **Adds lifecycle hooks.** New `scripts/generate-plugin-hooks.mjs` writes `.claude-plugin/hooks.json` with the `standard` profile (block-no-verify, protect-config, quality-gate, pre-compact-state, adoption-tracker, telemetry-reporter), pointing at `${CLAUDE_PLUGIN_ROOT}/.harness/hooks/<name>.js` so the scripts already shipped at `.harness/hooks/` (per #270) execute against the user's project at install time.
+  4. **Consolidates plugin distribution artifacts under `.claude-plugin/`.** Slash commands moved from `commands/` (repo root) to `.claude-plugin/commands/`. Subagents moved from `agents/agents/claude-code/` to `.claude-plugin/agents/`. Frees the repo-root `commands/` slot for the future `harness-gemini` extension (Gemini uses TOML in its own `commands/` and would otherwise collide).
+  5. **Adds drift guards.** Each generator gains a `--check` mode that runs the generator into a staging dir, diffs the result against the committed artifact, and exits non-zero on drift. `pnpm generate:plugin:check` chains all three. CI (`.github/workflows/ci.yml`) runs this check on every PR — no more silent drift between `agents/skills/claude-code/` and the plugin's slash command/subagent set.
+  6. **Switches generators from `dist/bin/harness.js` to `tsx packages/cli/src/bin/harness.ts`.** Plugin maintenance no longer requires `pnpm build` first. `tsx` is added as a root devDependency.
+  7. **Extends `initialize-harness-project` skill with Phase 5 (INSTRUMENT) and Phase 6 (FINALIZE).** The skill now closes the bootstrap parity gap that plugin install does not cover — knowledge graph (`harness scan`), architecture baseline (`harness check-arch --update-baseline`), performance baseline (`harness check-perf`), telemetry identity (`harness telemetry identify`), legacy layout migration (`harness migrate --dry-run`), and Tier-0 MCP integrations (`harness integrations add context7|sequential-thinking|playwright`). Includes a "Plugin-only callout" telling the model to prefix CLI invocations with `npx @harness-engineering/cli` when no global binary is on PATH, plus a worked example showing a full plugin-only bootstrap.
+
+  **Plugin manifest now exposes:**
+
+  | Field        | Path                          | Components                     |
+  | ------------ | ----------------------------- | ------------------------------ |
+  | `skills`     | `./agents/skills/claude-code` | All harness skills             |
+  | `commands`   | `./.claude-plugin/commands/`  | 37 `/harness:*` slash commands |
+  | `agents`     | `./.claude-plugin/agents/`    | 12 persona subagents           |
+  | `hooks`      | `./.claude-plugin/hooks.json` | Standard hook profile          |
+  | `mcpServers` | inline                        | `harness` MCP server via `npx` |
+
+  **Out of scope (tracked as follow-up issues):**
+  - `harness-cursor`, `harness-gemini`, `harness-codex` sibling plugins.
+  - OpenCode integration via extended `harness setup`.
+  - Consolidation of `agents/skills/{claude-code,codex,cursor,gemini-cli}/` — these are already hard-linked to a single inode (no actual duplication on disk), so this becomes a presentation/discovery refactor rather than a data-layer one.
+
+- c0b9d38: feat: ship `harness-cursor` marketplace plugin (PR-B in the marketplace stack)
+
+  Sibling plugin to `harness-claude` (#284) for Cursor's marketplace. Same
+  component surface — skills, `/harness:*` slash commands, persona subagents,
+  lifecycle hooks, MCP server — plus 4 curated project rules that fire as
+  `alwaysApply` in every Cursor session.
+
+  **New surface:**
+  - **`.cursor-plugin/plugin.json` + `.cursor-plugin/marketplace.json`** —
+    Cursor marketplace manifest, mirrors the Claude plugin shape.
+  - **`.cursor-plugin/{commands,agents,hooks.json,rules}/`** — auto-generated
+    artifacts under the same path convention as `.claude-plugin/`.
+  - **4 hand-written Cursor rules** (`.mdc` files in `.cursor-plugin/rules/`):
+    - `validate-before-commit` — run `harness validate` before any commit.
+    - `respect-architecture` — stay within layer boundaries declared in
+      `harness.config.json`; no `// harness-ignore` to suppress violations.
+    - `use-harness-skills` — prefer `/harness:*` skills over freelancing for
+      common tasks; surface explicit skip reasons.
+    - `respect-hooks` — never propose `--no-verify` or hook-bypass workarounds;
+      fix the underlying issue or update calibration.
+
+  **CLI changes:**
+  - **`renderCursorAgent`** (`packages/cli/src/agent-definitions/render-cursor.ts`)
+    — new renderer for Cursor subagent markdown (frontmatter `name` +
+    `description`, no `tools` field). Wired into `getRenderer` in
+    `generate-agent-definitions.ts`. `resolveOutputDir` simplified to take any
+    `Platform` (was hardcoded for claude-code/gemini-cli only).
+  - **`renderCursorCommand`** (`packages/cli/src/slash-commands/render-cursor-command.ts`)
+    — new renderer for Cursor plugin slash commands (frontmatter `name` +
+    `description`, body uses `<context>`/`<objective>`/`<execution_context>`/
+    `<process>` blocks). Distinct from the existing `renderCursor`, which still
+    serves `harness setup`'s `~/.cursor/rules/` flow.
+  - **`harness generate-slash-commands --cursor-mode <rules|commands>`** — new
+    flag (default `rules` for backward compatibility) selects between the two
+    Cursor renderers.
+
+  **Generator consolidation:**
+  - **`scripts/generate-plugin.mjs --target <claude|cursor> [--check]`** —
+    single parameterized generator replaces the three Claude-specific scripts
+    from PR-A (`generate-plugin-{commands,agents,hooks}.mjs`). All three
+    artifacts produced per target. Per-target config (plugin dir, slash command
+    platform, agent platform, hooks command template) lives in
+    `scripts/lib/plugin-config.mjs`.
+  - **`pnpm generate:plugin:check`** chains both targets; CI runs it on every PR.
+  - Per-target `pnpm generate:plugin:claude` and `pnpm generate:plugin:cursor`
+    for partial regeneration.
+
+  **Cursor-specific notes:**
+  - Cursor's hook `command` paths use relative form (`./.harness/hooks/<name>.js`)
+    rather than the `${CLAUDE_PLUGIN_ROOT}` env var. Cursor doesn't document an
+    equivalent env var, but their hook docs show relative paths resolve to the
+    plugin install dir.
+  - Cursor distinguishes `commands` (slash) from `rules` (always-apply guidance)
+    in the plugin manifest. The harness plugin uses both.
+
+  **Out of scope (tracked as follow-up issues):**
+  - `harness-gemini` (PR-C) and `harness-codex` (PR-D) sibling plugins.
+  - Cursor's `harness-cursor:harness` natural-language router command appears
+    in `.cursor-plugin/commands/harness.md` rather than as a parent-level
+    command (Cursor's slash-commands generator doesn't special-case
+    `command_name` the way Claude/Gemini do). Functional but slightly noisy in
+    the command list. Optional cleanup.
+
 ## 2.1.1
 
 ### Patch Changes
